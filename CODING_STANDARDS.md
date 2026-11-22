@@ -23,3 +23,7 @@ is a lie the type checker believes.
 Both switch the type checker off at the exact point you are least sure. If a
 value can be missing, narrow it with a check. If you cannot name the type,
 the shape is wrong — fix the shape.
+
+## Take every icon from `lucide-react`
+
+It matches the shadcn/ui components. Do not add a second icon library.

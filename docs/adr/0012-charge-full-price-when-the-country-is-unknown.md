@@ -1,0 +1,3 @@
+# Charge full price when the buyer's country is unknown, rather than look it up
+
+`resolveCountry` reads only the `CF-IPCountry` header (plus the dev override), and a request without one is priced at full price. This reverses ADR-0008: looking the address up on ip-api.com put a network call on the course list, purchase page and every lesson page of a discounted purchase, over plain HTTP and capped at 45 requests a minute. We accept that a learner reaching us outside Cloudflare can be overcharged — the very learner purchasing-power pricing is for — so that no page waits on a third party to learn the country.
