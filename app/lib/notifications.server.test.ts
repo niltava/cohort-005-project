@@ -1,0 +1,136 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { createTestDb, seedBaseData } from "~/test/setup";
+import * as schema from "~/db/schema";
+import {
+  getKnockClientConfig,
+  notifyCommentReply,
+  notifyCommentPosted,
+  type Notification,
+  type NotificationTransport,
+} from "./notifications.server";
+
+let sent: Notification[];
+let transport: NotificationTransport;
+
+beforeEach(() => {
+  process.env.APP_URL = "https://cadence.example.com";
+  sent = [];
+  transport = {
+    async send(notification) {
+      sent.push(notification);
+    },
+  };
+});
+
+const reply = {
+  parentAuthorId: 7,
+  replierId: 9,
+  replierName: "Sam Instructor",
+  lessonTitle: "Generics",
+  courseSlug: "typescript",
+  lessonId: 42,
+};
+
+describe("notifyCommentReply", () => {
+  it("notifies the parent comment's author with a link to the lesson", async () => {
+    await notifyCommentReply(reply, transport);
+
+    expect(sent).toEqual([
+      {
+        type: "comment-reply",
+        recipientId: "7",
+        data: {
+          actor_name: "Sam Instructor",
+          lesson_title: "Generics",
+          url: "https://cadence.example.com/courses/typescript/lessons/42",
+        },
+      },
+    ]);
+  });
+
+  it("does not notify someone about their own reply", async () => {
+    await notifyCommentReply({ ...reply, replierId: 7 }, transport);
+    expect(sent).toEqual([]);
+  });
+
+  it("swallows a failing transport", async () => {
+    const failing: NotificationTransport = {
+      async send() {
+        throw new Error("Knock is down");
+      },
+    };
+    await expect(notifyCommentReply(reply, failing)).resolves.toBeUndefined();
+  });
+
+  it("swallows a transport that throws synchronously", async () => {
+    const failing: NotificationTransport = {
+      send() {
+        throw new Error("boom");
+      },
+    };
+    await expect(notifyCommentReply(reply, failing)).resolves.toBeUndefined();
+  });
+});
+
+describe("notifyCommentPosted", () => {
+  it("tells a Student when the Instructor replies to their Discussion Question", async () => {
+    const db = createTestDb();
+    const base = seedBaseData(db);
+    const module = db
+      .insert(schema.modules)
+      .values({ courseId: base.course.id, title: "Basics", position: 1 })
+      .returning()
+      .get();
+    const lesson = db
+      .insert(schema.lessons)
+      .values({ moduleId: module.id, title: "Generics", position: 1 })
+      .returning()
+      .get();
+    const question = db
+      .insert(schema.comments)
+      .values({ lessonId: lesson.id, userId: base.user.id, body: "Why?" })
+      .returning()
+      .get();
+    const answer = db
+      .insert(schema.comments)
+      .values({
+        lessonId: lesson.id,
+        userId: base.instructor.id,
+        parentId: question.id,
+        body: "Because.",
+      })
+      .returning()
+      .get();
+
+    await notifyCommentPosted(db, answer, transport);
+
+    expect(sent).toEqual([
+      {
+        type: "comment-reply",
+        recipientId: String(base.user.id),
+        data: {
+          actor_name: "Test Instructor",
+          lesson_title: "Generics",
+          url: `https://cadence.example.com/courses/test-course/lessons/${lesson.id}`,
+        },
+      },
+    ]);
+
+    // A top-level comment notifies nobody.
+    await notifyCommentPosted(db, question, transport);
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe("getKnockClientConfig", () => {
+  it("is null with no user or without Knock keys", async () => {
+    delete process.env.KNOCK_PUBLIC_API_KEY;
+    delete process.env.KNOCK_FEED_CHANNEL_ID;
+    expect(await getKnockClientConfig(1)).toBeNull();
+    process.env.KNOCK_PUBLIC_API_KEY = "pk";
+    process.env.KNOCK_FEED_CHANNEL_ID = "feed";
+    expect(await getKnockClientConfig(null)).toBeNull();
+    delete process.env.KNOCK_PUBLIC_API_KEY;
+    delete process.env.KNOCK_FEED_CHANNEL_ID;
+  });
+});

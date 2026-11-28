@@ -9,6 +9,7 @@ import {
   CommentThread,
   type RenderedComment,
 } from "~/components/comment-thread";
+import { notifyCommentPosted } from "~/lib/notifications.server";
 import { MIN_COMMENT_LENGTH, MAX_COMMENT_LENGTH } from "~/lib/comments";
 import { db } from "~/db";
 import {
@@ -900,12 +901,13 @@ export async function action({ params, request }: Route.ActionArgs) {
         if (!parsed.success) {
           return { ok: false, error: "Enter a comment before posting." };
         }
-        createComment(
+        const created = createComment(
           currentUserId,
           lessonId,
           parsed.data.parentId ?? null,
           parsed.data.body
         );
+        await notifyCommentPosted(db, created);
         return { ok: true };
       }
 
