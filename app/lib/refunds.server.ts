@@ -568,7 +568,37 @@ export function listTeamLicences(db: Queryable, buyerId: number, now: Date) {
 
 // ─── Deciding a Refund Request ───
 
-export type DecisionResult = { ok: true; email: Email } | Failure;
+export type RefundDecision = {
+  buyerId: number;
+  outcome: "approved" | "declined";
+  purchaseKind: PurchaseKind;
+  courseTitle: string;
+  courseSlug: string;
+};
+
+export type DecisionResult =
+  | { ok: true; email: Email; decision: RefundDecision }
+  | Failure;
+
+function buildDecision(
+  db: Queryable,
+  purchase: Purchase,
+  outcome: RefundDecision["outcome"]
+): RefundDecision {
+  const course = db
+    .select()
+    .from(courses)
+    .where(eq(courses.id, purchase.courseId))
+    .get();
+
+  return {
+    buyerId: purchase.userId,
+    outcome,
+    purchaseKind: kindOf(getSeats(db, purchase.id)),
+    courseTitle: course?.title ?? "your course",
+    courseSlug: course?.slug ?? "",
+  };
+}
 
 function findOpenRefundRequest(
   tx: Queryable,
@@ -680,6 +710,7 @@ export function approveRefundRequest(
     return {
       ok: true,
       email: buildDecisionEmail(tx, purchase, RefundStatus.Approved, note),
+      decision: buildDecision(tx, purchase, "approved"),
     };
   });
 }
@@ -728,6 +759,7 @@ export function declineRefundRequest(
         RefundStatus.Declined,
         trimmedNote
       ),
+      decision: buildDecision(tx, found.purchase, "declined"),
     };
   });
 }

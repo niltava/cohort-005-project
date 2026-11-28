@@ -8,6 +8,7 @@ import {
   notifySeatClaimed,
   notifyCommentPosted,
   notifyRefundRequested,
+  notifyRefundDecided,
   type Notification,
   type NotificationTransport,
 } from "./notifications.server";
@@ -284,5 +285,52 @@ describe("getKnockClientConfig", () => {
     expect(await getKnockClientConfig(null)).toBeNull();
     delete process.env.KNOCK_PUBLIC_API_KEY;
     delete process.env.KNOCK_FEED_CHANNEL_ID;
+  });
+});
+
+describe("notifyRefundDecided", () => {
+  const decision = {
+    buyerId: 5,
+    outcome: "approved" as const,
+    purchaseKind: "team_licence" as const,
+    courseTitle: "TypeScript Basics",
+    courseSlug: "typescript",
+  };
+
+  it("tells the buyer the outcome, linking to the course page", async () => {
+    await notifyRefundDecided(decision, transport);
+
+    expect(sent).toEqual([
+      {
+        type: "refund-update",
+        recipientId: "5",
+        data: {
+          outcome: "approved",
+          purchase_kind: "team_licence",
+          course_title: "TypeScript Basics",
+          url: "https://cadence.example.com/courses/typescript",
+        },
+      },
+    ]);
+  });
+
+  it("reports a decline", async () => {
+    await notifyRefundDecided(
+      { ...decision, outcome: "declined", purchaseKind: "individual_purchase" },
+      transport
+    );
+    expect(sent[0].data).toMatchObject({
+      outcome: "declined",
+      purchase_kind: "individual_purchase",
+    });
+  });
+
+  it("swallows a failing transport", async () => {
+    const failing: NotificationTransport = {
+      async send() {
+        throw new Error("Knock is down");
+      },
+    };
+    await expect(notifyRefundDecided(decision, failing)).resolves.toBeUndefined();
   });
 });
