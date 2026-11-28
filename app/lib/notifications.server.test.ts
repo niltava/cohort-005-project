@@ -4,6 +4,7 @@ import * as schema from "~/db/schema";
 import {
   getKnockClientConfig,
   notifyCommentReply,
+  notifyNewQuestion,
   notifyCommentPosted,
   type Notification,
   type NotificationTransport,
@@ -72,6 +73,35 @@ describe("notifyCommentReply", () => {
   });
 });
 
+describe("notifyNewQuestion", () => {
+  const question = {
+    instructorId: 3,
+    askerId: 9,
+    askerName: "Sam Student",
+    lessonTitle: "Generics",
+  };
+
+  it("notifies the course's Instructor with a link to the questions page", async () => {
+    await notifyNewQuestion(question, transport);
+    expect(sent).toEqual([
+      {
+        type: "new-question",
+        recipientId: "3",
+        data: {
+          actor_name: "Sam Student",
+          lesson_title: "Generics",
+          url: "https://cadence.example.com/instructor/questions",
+        },
+      },
+    ]);
+  });
+
+  it("does not notify the Instructor about their own comment", async () => {
+    await notifyNewQuestion({ ...question, askerId: 3 }, transport);
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("notifyCommentPosted", () => {
   it("tells a Student when the Instructor replies to their Discussion Question", async () => {
     const db = createTestDb();
@@ -116,9 +146,50 @@ describe("notifyCommentPosted", () => {
       },
     ]);
 
-    // A top-level comment notifies nobody.
-    await notifyCommentPosted(db, question, transport);
-    expect(sent).toHaveLength(1);
+  });
+
+  function setup() {
+    const db = createTestDb();
+    const base = seedBaseData(db);
+    const module = db
+      .insert(schema.modules)
+      .values({ courseId: base.course.id, title: "Basics", position: 1 })
+      .returning()
+      .get();
+    const lesson = db
+      .insert(schema.lessons)
+      .values({ moduleId: module.id, title: "Generics", position: 1 })
+      .returning()
+      .get();
+    const comment = (userId: number) =>
+      db
+        .insert(schema.comments)
+        .values({ lessonId: lesson.id, userId, body: "Why?" })
+        .returning()
+        .get();
+    return { db, base, comment };
+  }
+
+  it("tells the course's Instructor about a Student's Discussion Question", async () => {
+    const { db, base, comment } = setup();
+    await notifyCommentPosted(db, comment(base.user.id), transport);
+    expect(sent).toEqual([
+      {
+        type: "new-question",
+        recipientId: String(base.instructor.id),
+        data: {
+          actor_name: base.user.name,
+          lesson_title: "Generics",
+          url: "https://cadence.example.com/instructor/questions",
+        },
+      },
+    ]);
+  });
+
+  it("does not notify the Instructor of their own top-level comment", async () => {
+    const { db, base, comment } = setup();
+    await notifyCommentPosted(db, comment(base.instructor.id), transport);
+    expect(sent).toEqual([]);
   });
 });
 

@@ -106,23 +106,41 @@ export async function notifyCommentReply(
   );
 }
 
+export async function notifyNewQuestion(
+  question: {
+    instructorId: number;
+    askerId: number;
+    askerName: string;
+    lessonTitle: string;
+  },
+  transport: NotificationTransport = defaultTransport()
+): Promise<void> {
+  if (question.instructorId === question.askerId) return;
+  await deliver(
+    {
+      type: "new-question",
+      recipientId: String(question.instructorId),
+      data: {
+        actor_name: question.askerName,
+        lesson_title: question.lessonTitle,
+        url: absoluteUrl("/instructor/questions"),
+      },
+    },
+    transport
+  );
+}
+
 type Db = BetterSQLite3Database<typeof schema>;
 
-// Call after any comment is saved. Does nothing for a top-level comment; for a
-// reply it notifies the parent's author (an Instructor's answer to a
-// Discussion Question reaches the Student this way).
+// Call after any comment is saved. A top-level comment (a Discussion Question)
+// notifies the course's Instructor; a reply notifies the parent's author (an
+// Instructor's answer to a Discussion Question reaches the Student this way).
 export async function notifyCommentPosted(
   db: Db,
   comment: typeof schema.comments.$inferSelect,
   transport?: NotificationTransport
 ): Promise<void> {
-  if (comment.parentId === null) return;
   try {
-    const parent = db
-      .select({ userId: schema.comments.userId })
-      .from(schema.comments)
-      .where(eq(schema.comments.id, comment.parentId))
-      .get();
     const replier = db
       .select({ name: schema.users.name })
       .from(schema.users)
@@ -132,13 +150,32 @@ export async function notifyCommentPosted(
       .select({
         title: schema.lessons.title,
         courseSlug: schema.courses.slug,
+        instructorId: schema.courses.instructorId,
       })
       .from(schema.lessons)
       .innerJoin(schema.modules, eq(schema.lessons.moduleId, schema.modules.id))
       .innerJoin(schema.courses, eq(schema.modules.courseId, schema.courses.id))
       .where(eq(schema.lessons.id, comment.lessonId))
       .get();
-    if (!parent || !replier || !lesson) return;
+    if (!replier || !lesson) return;
+    if (comment.parentId === null) {
+      await notifyNewQuestion(
+        {
+          instructorId: lesson.instructorId,
+          askerId: comment.userId,
+          askerName: replier.name,
+          lessonTitle: lesson.title,
+        },
+        transport
+      );
+      return;
+    }
+    const parent = db
+      .select({ userId: schema.comments.userId })
+      .from(schema.comments)
+      .where(eq(schema.comments.id, comment.parentId))
+      .get();
+    if (!parent) return;
     await notifyCommentReply(
       {
         parentAuthorId: parent.userId,
@@ -151,7 +188,7 @@ export async function notifyCommentPosted(
       transport
     );
   } catch (error) {
-    console.error("Failed to build comment reply Notification:", error);
+    console.error("Failed to build comment Notification:", error);
   }
 }
 
