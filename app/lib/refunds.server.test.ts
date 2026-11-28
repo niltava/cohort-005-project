@@ -258,6 +258,22 @@ describe("the refund offer on the course page", () => {
 });
 
 describe("approving a Refund Request", () => {
+  it("reports the decision so the buyer can be notified", () => {
+    const purchase = buyForSelf(base.user.id);
+    const id = raise(purchase.id, base.user.id);
+
+    const result = approveRefundRequest(db, id, platformAdmin.id, null, NOW);
+
+    if (!result.ok) throw new Error(result.error);
+    expect(result.decision).toEqual({
+      buyerId: base.user.id,
+      outcome: "approved",
+      purchaseKind: "individual_purchase",
+      courseTitle: base.course.title,
+      courseSlug: base.course.slug,
+    });
+  });
+
   it("removes the buyer's Enrollment but keeps their progress", () => {
     const purchase = buyForSelf(base.user.id);
     db.insert(schema.lessonProgress)
@@ -377,6 +393,21 @@ describe("declining a Refund Request", () => {
     expect(declineRefundRequest(db, id, platformAdmin.id, "  ", NOW)).toMatchObject({
       ok: false,
       status: 400,
+    });
+  });
+
+  it("reports the decline so the buyer can be notified", () => {
+    const priya = addLearner("Priya");
+    const { purchase } = buySeats(priya.id, 2);
+    const id = raise(purchase.id, priya.id);
+
+    const result = declineRefundRequest(db, id, platformAdmin.id, "No.", NOW);
+
+    if (!result.ok) throw new Error(result.error);
+    expect(result.decision).toMatchObject({
+      buyerId: priya.id,
+      outcome: "declined",
+      purchaseKind: "team_licence",
     });
   });
 

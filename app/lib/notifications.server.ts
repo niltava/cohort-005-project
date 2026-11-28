@@ -154,6 +154,33 @@ export async function notifySeatClaimed(
   );
 }
 
+// Call after a Platform Admin approves or declines a Refund Request. Tells the
+// buyer the outcome. Always sent: the buyer is never the deciding admin.
+export async function notifyRefundDecided(
+  decision: {
+    buyerId: number;
+    outcome: "approved" | "declined";
+    purchaseKind: "individual_purchase" | "team_licence";
+    courseTitle: string;
+    courseSlug: string;
+  },
+  transport: NotificationTransport = defaultTransport()
+): Promise<void> {
+  await deliver(
+    {
+      type: "refund-update",
+      recipientId: String(decision.buyerId),
+      data: {
+        outcome: decision.outcome,
+        purchase_kind: decision.purchaseKind,
+        course_title: decision.courseTitle,
+        url: absoluteUrl(`/courses/${decision.courseSlug}`),
+      },
+    },
+    transport
+  );
+}
+
 type Db = BetterSQLite3Database<typeof schema>;
 
 // Call after any comment is saved. A top-level comment (a Discussion Question)
