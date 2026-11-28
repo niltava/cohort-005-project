@@ -12,8 +12,8 @@ import { Button } from "~/components/ui/button";
 import { Ticket, AlertCircle, CheckCircle2, Globe } from "lucide-react";
 import { data } from "react-router";
 import { db } from "~/db";
-import { purchases, coupons, courses, enrollments, users } from "~/db/schema";
-import { notifySeatClaimed } from "~/lib/notifications.server";
+import { purchases, coupons, courses, enrollments } from "~/db/schema";
+import { notifySeatClaimedByCode } from "~/lib/notifications.server";
 import { eq, and } from "drizzle-orm";
 
 function getCourseById(id: number) {
@@ -113,37 +113,6 @@ function redeemCoupon(
   return { ok: true, enrollment };
 }
 
-async function notifyTeamAdminOfClaim(
-  code: string,
-  claimantId: number,
-  courseTitle: string
-) {
-  try {
-    const coupon = getCouponByCode(code);
-    const purchase = coupon
-      ? db
-          .select()
-          .from(purchases)
-          .where(eq(purchases.id, coupon.purchaseId))
-          .get()
-      : undefined;
-    const claimant = db
-      .select({ name: users.name })
-      .from(users)
-      .where(eq(users.id, claimantId))
-      .get();
-    if (!purchase || !claimant) return;
-    await notifySeatClaimed({
-      teamAdminId: purchase.userId,
-      claimantId,
-      claimantName: claimant.name,
-      courseTitle,
-    });
-  } catch (error) {
-    console.error("Failed to build Seat claimed Notification:", error);
-  }
-}
-
 const redeemParamsSchema = z.object({
   code: z.string().min(1),
 });
@@ -241,7 +210,11 @@ export async function action({ params, request }: Route.ActionArgs) {
     throw redirect("/courses");
   }
 
-  await notifyTeamAdminOfClaim(code, currentUserId, course.title);
+  await notifySeatClaimedByCode(db, {
+    code,
+    claimantId: currentUserId,
+    courseTitle: course.title,
+  });
 
   throw redirect(`/courses/${course.slug}/welcome`);
 }

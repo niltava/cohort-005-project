@@ -58,16 +58,13 @@ function Rail() {
     feedClient.markAsRead(item);
     const target = typeof item.data?.url === "string" ? item.data.url : null;
     if (!target) return;
-    const url = new URL(target, window.location.origin);
-    if (url.origin === window.location.origin) {
-      navigate(url.pathname + url.search + url.hash);
-    } else {
-      window.location.assign(url.href);
-    }
+    // `url` is absolute (Knock needs that); the app navigates by its path.
+    const url = new URL(target);
+    navigate(url.pathname + url.search + url.hash);
   }
 
   return (
-    <aside className="hidden h-screen w-80 shrink-0 flex-col border-l bg-card lg:flex">
+    <aside className="flex h-screen w-80 shrink-0 flex-col border-l bg-card">
       <div className="flex h-14 items-center justify-between border-b px-4">
         <span className="font-semibold">
           Notifications

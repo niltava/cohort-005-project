@@ -85,6 +85,8 @@ function isClaimed(seat: Seat) {
 // Purchase that granted Seats, and every Team Licence grants at least one.
 export type PurchaseKind = "individual_purchase" | "team_licence";
 
+export type RefundOutcome = "approved" | "declined" | "issued";
+
 function kindOf(seats: Seat[]): PurchaseKind {
   return seats.length > 0 ? "team_licence" : "individual_purchase";
 }
@@ -570,7 +572,7 @@ export function listTeamLicences(db: Queryable, buyerId: number, now: Date) {
 
 export type RefundDecision = {
   buyerId: number;
-  outcome: "approved" | "declined";
+  outcome: Exclude<RefundOutcome, "issued">;
   purchaseKind: PurchaseKind;
   courseTitle: string;
   courseSlug: string;
@@ -591,12 +593,19 @@ function buildDecision(
     .where(eq(courses.id, purchase.courseId))
     .get();
 
+  // A Purchase always has a course; a missing one is a broken invariant.
+  if (!course) {
+    throw new Error(
+      `Course ${purchase.courseId} not found for purchase ${purchase.id}`
+    );
+  }
+
   return {
     buyerId: purchase.userId,
     outcome,
     purchaseKind: kindOf(getSeats(db, purchase.id)),
-    courseTitle: course?.title ?? "your course",
-    courseSlug: course?.slug ?? "",
+    courseTitle: course.title,
+    courseSlug: course.slug,
   };
 }
 

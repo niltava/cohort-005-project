@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "~/db/schema";
 import { absoluteUrl } from "~/lib/app-url.server";
+import type { PurchaseKind, RefundOutcome } from "~/lib/refunds.server";
 
 // ─── In-app Notifications ───
 // A Notification is in-app only (see GLOSSARY.md). Knock delivers them: each
@@ -42,8 +43,14 @@ export function knockTransport(apiKey: string): NotificationTransport {
   const knock = new Knock({ apiKey });
   return {
     async send(notification) {
-      const workflowKey =
-        process.env[WORKFLOW_ENV_VARS[notification.type]] || notification.type;
+      const envVar = WORKFLOW_ENV_VARS[notification.type];
+      const workflowKey = process.env[envVar];
+      if (!workflowKey) {
+        console.error(
+          `Skipping ${notification.type} Notification: ${envVar} is not set.`
+        );
+        return;
+      }
       await knock.workflows.trigger(workflowKey, {
         recipients: [notification.recipientId],
         data: notification.data,
@@ -61,22 +68,38 @@ function defaultTransport(): NotificationTransport {
   return apiKey ? knockTransport(apiKey) : noopTransport;
 }
 
-async function deliver(
-  notification: Notification,
-  transport: NotificationTransport
+type Db = BetterSQLite3Database<typeof schema>;
+
+// The one place a Notification is built and delivered. Skips when the actor is
+// the recipient (nobody is told about their own action), makes `url` absolute,
+// and logs and swallows every failure, including building the transport.
+async function dispatch(
+  event: {
+    type: NotificationType;
+    recipientId: number;
+    actorId?: number;
+    path: string;
+    data: Record<string, string>;
+  },
+  transport?: NotificationTransport
 ): Promise<void> {
+  if (event.actorId === event.recipientId) return;
   try {
-    await transport.send(notification);
+    await (transport ?? defaultTransport()).send({
+      type: event.type,
+      recipientId: String(event.recipientId),
+      data: { ...event.data, url: absoluteUrl(event.path) },
+    });
   } catch (error) {
     console.error(
-      `Failed to send ${notification.type} Notification to ${notification.recipientId}:`,
+      `Failed to send ${event.type} Notification to ${event.recipientId}:`,
       error
     );
   }
 }
 
 // ─── Catalogue events ───
-// One function per event shape. Later events are added here.
+// One function per event shape. None of them ever throws.
 
 export async function notifyCommentReply(
   reply: {
@@ -87,20 +110,15 @@ export async function notifyCommentReply(
     courseSlug: string;
     lessonId: number;
   },
-  transport: NotificationTransport = defaultTransport()
+  transport?: NotificationTransport
 ): Promise<void> {
-  if (reply.parentAuthorId === reply.replierId) return;
-  await deliver(
+  await dispatch(
     {
       type: "comment-reply",
-      recipientId: String(reply.parentAuthorId),
-      data: {
-        actor_name: reply.replierName,
-        lesson_title: reply.lessonTitle,
-        url: absoluteUrl(
-          `/courses/${reply.courseSlug}/lessons/${reply.lessonId}`
-        ),
-      },
+      recipientId: reply.parentAuthorId,
+      actorId: reply.replierId,
+      path: `/courses/${reply.courseSlug}/lessons/${reply.lessonId}`,
+      data: { actor_name: reply.replierName, lesson_title: reply.lessonTitle },
     },
     transport
   );
@@ -113,18 +131,15 @@ export async function notifyNewQuestion(
     askerName: string;
     lessonTitle: string;
   },
-  transport: NotificationTransport = defaultTransport()
+  transport?: NotificationTransport
 ): Promise<void> {
-  if (question.instructorId === question.askerId) return;
-  await deliver(
+  await dispatch(
     {
       type: "new-question",
-      recipientId: String(question.instructorId),
-      data: {
-        actor_name: question.askerName,
-        lesson_title: question.lessonTitle,
-        url: absoluteUrl("/instructor/questions"),
-      },
+      recipientId: question.instructorId,
+      actorId: question.askerId,
+      path: "/instructor/questions",
+      data: { actor_name: question.askerName, lesson_title: question.lessonTitle },
     },
     transport
   );
@@ -137,51 +152,93 @@ export async function notifySeatClaimed(
     claimantName: string;
     courseTitle: string;
   },
-  transport: NotificationTransport = defaultTransport()
+  transport?: NotificationTransport
 ): Promise<void> {
-  if (claim.teamAdminId === claim.claimantId) return;
-  await deliver(
+  await dispatch(
     {
       type: "seat-claimed",
-      recipientId: String(claim.teamAdminId),
-      data: {
-        actor_name: claim.claimantName,
-        course_title: claim.courseTitle,
-        url: absoluteUrl("/team"),
-      },
+      recipientId: claim.teamAdminId,
+      actorId: claim.claimantId,
+      path: "/team",
+      data: { actor_name: claim.claimantName, course_title: claim.courseTitle },
     },
     transport
   );
 }
+
+// Call after a Seat is claimed with a coupon code. Finds the Team Admin who
+// bought the Team Licence and tells them.
+export async function notifySeatClaimedByCode(
+  db: Db,
+  claim: { code: string; claimantId: number; courseTitle: string },
+  transport?: NotificationTransport
+): Promise<void> {
+  try {
+    const purchase = db
+      .select({ userId: schema.purchases.userId })
+      .from(schema.coupons)
+      .innerJoin(
+        schema.purchases,
+        eq(schema.coupons.purchaseId, schema.purchases.id)
+      )
+      .where(eq(schema.coupons.code, claim.code))
+      .get();
+    const claimant = db
+      .select({ name: schema.users.name })
+      .from(schema.users)
+      .where(eq(schema.users.id, claim.claimantId))
+      .get();
+    if (!purchase || !claimant) return;
+    await notifySeatClaimed(
+      {
+        teamAdminId: purchase.userId,
+        claimantId: claim.claimantId,
+        claimantName: claimant.name,
+        courseTitle: claim.courseTitle,
+      },
+      transport
+    );
+  } catch (error) {
+    console.error("Failed to build Seat claimed Notification:", error);
+  }
+}
+
+type RefundUpdate = {
+  buyerId: number;
+  purchaseKind: PurchaseKind;
+  courseTitle: string;
+  courseSlug: string;
+};
 
 // Call after a Platform Admin approves or declines a Refund Request. Tells the
 // buyer the outcome. Always sent: the buyer is never the deciding admin.
 export async function notifyRefundDecided(
-  decision: {
-    buyerId: number;
-    outcome: "approved" | "declined";
-    purchaseKind: "individual_purchase" | "team_licence";
-    courseTitle: string;
-    courseSlug: string;
-  },
-  transport: NotificationTransport = defaultTransport()
+  decision: RefundUpdate & { outcome: RefundOutcome },
+  transport?: NotificationTransport
 ): Promise<void> {
-  await deliver(
+  await dispatch(
     {
       type: "refund-update",
-      recipientId: String(decision.buyerId),
+      recipientId: decision.buyerId,
+      path: `/courses/${decision.courseSlug}`,
       data: {
         outcome: decision.outcome,
         purchase_kind: decision.purchaseKind,
         course_title: decision.courseTitle,
-        url: absoluteUrl(`/courses/${decision.courseSlug}`),
       },
     },
     transport
   );
 }
 
-type Db = BetterSQLite3Database<typeof schema>;
+// Call when a Refund has been issued. Tells the buyer.
+export async function notifyRefundIssued(
+  refund: RefundUpdate,
+  transport?: NotificationTransport
+): Promise<void> {
+  await notifyRefundDecided({ ...refund, outcome: "issued" }, transport);
+}
+
 
 // Call after any comment is saved. A top-level comment (a Discussion Question)
 // notifies the course's Instructor; a reply notifies the parent's author (an
@@ -243,12 +300,11 @@ export async function notifyCommentPosted(
   }
 }
 
-// Call after a Refund Request is raised. Tells every Platform Admin except the
-// requester that a Refund Request needs attention.
-export async function notifyRefundRequested(
+// Tells every Platform Admin that a Refund needs attention. Never the buyer.
+async function notifyPlatformAdmins(
   db: Db,
-  refund: { requesterId: number; courseTitle: string },
-  transport: NotificationTransport = defaultTransport()
+  event: { kind: "opened" | "failed"; courseTitle: string; actorId?: number },
+  transport?: NotificationTransport
 ): Promise<void> {
   try {
     const admins = db
@@ -257,23 +313,51 @@ export async function notifyRefundRequested(
       .where(eq(schema.users.role, schema.UserRole.Admin))
       .all();
     for (const admin of admins) {
-      if (admin.id === refund.requesterId) continue;
-      await deliver(
+      await dispatch(
         {
           type: "refund-needs-attention",
-          recipientId: String(admin.id),
-          data: {
-            kind: "opened",
-            course_title: refund.courseTitle,
-            url: absoluteUrl("/admin/refunds"),
-          },
+          recipientId: admin.id,
+          actorId: event.actorId,
+          path: "/admin/refunds",
+          data: { kind: event.kind, course_title: event.courseTitle },
         },
         transport
       );
     }
   } catch (error) {
-    console.error("Failed to build Refund Request Notification:", error);
+    console.error("Failed to build Refund Notification:", error);
   }
+}
+
+// Call after a Refund Request is raised. Tells every Platform Admin except the
+// requester that a Refund Request needs attention.
+export async function notifyRefundRequested(
+  db: Db,
+  refund: { requesterId: number; courseTitle: string },
+  transport?: NotificationTransport
+): Promise<void> {
+  await notifyPlatformAdmins(
+    db,
+    {
+      kind: "opened",
+      courseTitle: refund.courseTitle,
+      actorId: refund.requesterId,
+    },
+    transport
+  );
+}
+
+// Call when a Refund fails. Tells every Platform Admin; the buyer is not told.
+export async function notifyRefundFailed(
+  db: Db,
+  refund: { courseTitle: string },
+  transport?: NotificationTransport
+): Promise<void> {
+  await notifyPlatformAdmins(
+    db,
+    { kind: "failed", courseTitle: refund.courseTitle },
+    transport
+  );
 }
 
 // ─── Browser feed config ───
