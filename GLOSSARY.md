@@ -106,9 +106,13 @@ _Avoid_: Watch cap, Viewing threshold
 ### Notifications
 
 **Notification**:
-A message Cadence sends a person to tell them something that concerns them has happened.
-_Avoid_: Alert, Message, Activity
+A message Cadence sends a person to tell them something that concerns them has happened. It appears inside Cadence; emails are not Notifications.
+_Avoid_: Alert, Message, Activity, Email (for a Notification)
 
 **Notification Feed**:
-The place inside Cadence where a person sees their Notifications.
+The place inside Cadence where a person sees their Notifications. It is always visible alongside the page they are on.
 _Avoid_: Inbox, Activity feed
+
+**Unread Notification**:
+A Notification the person hasn't clicked or marked as read yet.
+_Avoid_: New, Unseen
