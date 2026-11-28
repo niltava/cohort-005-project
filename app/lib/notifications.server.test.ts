@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import Knock from "@knocklabs/node";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 import {
@@ -9,9 +10,15 @@ import {
   notifyCommentPosted,
   notifyRefundRequested,
   notifyRefundDecided,
+  notifyRefundIssued,
+  notifyRefundFailed,
+  notifySeatClaimedByCode,
+  knockTransport,
   type Notification,
   type NotificationTransport,
 } from "./notifications.server";
+
+vi.mock("@knocklabs/node", () => ({ default: vi.fn() }));
 
 let sent: Notification[];
 let transport: NotificationTransport;
@@ -332,5 +339,174 @@ describe("notifyRefundDecided", () => {
       },
     };
     await expect(notifyRefundDecided(decision, failing)).resolves.toBeUndefined();
+  });
+});
+
+describe("notifyRefundIssued", () => {
+  it("tells the buyer their Refund was issued", async () => {
+    await notifyRefundIssued(
+      {
+        buyerId: 5,
+        purchaseKind: "individual_purchase",
+        courseTitle: "TypeScript Basics",
+        courseSlug: "typescript",
+      },
+      transport
+    );
+    expect(sent).toEqual([
+      {
+        type: "refund-update",
+        recipientId: "5",
+        data: {
+          outcome: "issued",
+          purchase_kind: "individual_purchase",
+          course_title: "TypeScript Basics",
+          url: "https://cadence.example.com/courses/typescript",
+        },
+      },
+    ]);
+  });
+});
+
+describe("notifyRefundFailed", () => {
+  it("tells every Platform Admin, including the requester, and never the buyer", async () => {
+    const db = createTestDb();
+    const base = seedBaseData(db);
+    const admins = ["a", "b"].map((n) =>
+      db
+        .insert(schema.users)
+        .values({ name: n, email: `${n}@example.com`, role: schema.UserRole.Admin })
+        .returning()
+        .get()
+    );
+
+    await notifyRefundFailed(db, { courseTitle: "TypeScript" }, transport);
+
+    expect(sent).toEqual(
+      admins.map((admin) => ({
+        type: "refund-needs-attention",
+        recipientId: String(admin.id),
+        data: {
+          kind: "failed",
+          course_title: "TypeScript",
+          url: "https://cadence.example.com/admin/refunds",
+        },
+      }))
+    );
+    expect(sent.map((n) => n.recipientId)).not.toContain(String(base.user.id));
+  });
+});
+
+describe("notifySeatClaimedByCode", () => {
+  it("looks up the Team Admin who bought the licence and notifies them", async () => {
+    const db = createTestDb();
+    const base = seedBaseData(db);
+    const purchase = db
+      .insert(schema.purchases)
+      .values({
+        userId: base.instructor.id,
+        courseId: base.course.id,
+        amountPaid: 100,
+        country: "US",
+      })
+      .returning()
+      .get();
+    const team = db.insert(schema.teams).values({}).returning().get();
+    db.insert(schema.coupons)
+      .values({
+        teamId: team.id,
+        courseId: base.course.id,
+        purchaseId: purchase.id,
+        code: "CODE1",
+      })
+      .run();
+
+    await notifySeatClaimedByCode(
+      db,
+      { code: "CODE1", claimantId: base.user.id, courseTitle: "TypeScript" },
+      transport
+    );
+
+    expect(sent).toEqual([
+      {
+        type: "seat-claimed",
+        recipientId: String(base.instructor.id),
+        data: {
+          actor_name: base.user.name,
+          course_title: "TypeScript",
+          url: "https://cadence.example.com/team",
+        },
+      },
+    ]);
+  });
+
+  it("does nothing for an unknown code", async () => {
+    const db = createTestDb();
+    const base = seedBaseData(db);
+    await notifySeatClaimedByCode(
+      db,
+      { code: "NOPE", claimantId: base.user.id, courseTitle: "TypeScript" },
+      transport
+    );
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("never throws", () => {
+  const original = { ...process.env };
+  afterEach(() => {
+    process.env = { ...original };
+    vi.mocked(Knock).mockReset();
+    vi.restoreAllMocks();
+  });
+
+  it("swallows a Knock constructor that throws while building the default transport", async () => {
+    process.env.KNOCK_API_KEY = "sk";
+    vi.mocked(Knock).mockImplementation(() => {
+      throw new Error("bad key");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(notifyCommentReply(reply)).resolves.toBeUndefined();
+    await expect(
+      notifyRefundFailed(createTestDb(), { courseTitle: "x" })
+    ).resolves.toBeUndefined();
+  });
+
+  it("skips the send and logs when the workflow key env var is missing", async () => {
+    const trigger = vi.fn();
+    vi.mocked(Knock).mockImplementation(function () {
+      return { workflows: { trigger } } as unknown as Knock;
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    delete process.env.KNOCK_WORKFLOW_COMMENT_REPLY;
+
+    await knockTransport("sk").send({
+      type: "comment-reply",
+      recipientId: "1",
+      data: {},
+    });
+
+    expect(trigger).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalled();
+  });
+
+  it("triggers the workflow named by the env var", async () => {
+    const trigger = vi.fn();
+    vi.mocked(Knock).mockImplementation(function () {
+      return { workflows: { trigger } } as unknown as Knock;
+    });
+    process.env.KNOCK_WORKFLOW_COMMENT_REPLY = "comment-reply";
+
+    await knockTransport("sk").send({
+      type: "comment-reply",
+      recipientId: "1",
+      data: { a: "b" },
+    });
+
+    expect(trigger).toHaveBeenCalledWith("comment-reply", {
+      recipients: ["1"],
+      data: { a: "b" },
+    });
   });
 });
