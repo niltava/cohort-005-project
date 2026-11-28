@@ -2,6 +2,15 @@ import { Outlet } from "react-router";
 import type { Route } from "./+types/layout.app";
 import { Sidebar } from "~/components/sidebar";
 import { DevUI } from "~/components/dev-ui";
+import {
+  PrototypeFeedProvider,
+  PrototypeSwitcher,
+  NotificationsHeaderSlot,
+  NotificationsNavSlot,
+  NotificationsMainSlot,
+  NotificationsRailSlot,
+} from "~/components/prototype-notification-feed";
+import { getKnockClientConfig } from "~/lib/knock.server";
 import { Toaster } from "sonner";
 import { getCurrentUserId, getDevCountry } from "~/lib/session";
 import { getCountryTierInfo, COUNTRIES } from "~/lib/ppp";
@@ -213,6 +222,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     countryTierInfo,
     countries: COUNTRIES,
     isTeamAdmin: currentUserId ? isTeamAdmin(currentUserId) : false,
+    knockConfig: await getKnockClientConfig(currentUserId),
   };
 }
 
@@ -225,18 +235,25 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
     countryTierInfo,
     countries,
     isTeamAdmin: userIsTeamAdmin,
+    knockConfig,
   } = loaderData;
 
   return (
+    <PrototypeFeedProvider config={knockConfig} userId={currentUser?.id ?? null}>
     <div className="flex h-screen overflow-hidden">
       <Sidebar
         currentUser={currentUser}
         recentCourses={recentCourses}
         isTeamAdmin={userIsTeamAdmin}
+        headerSlot={<NotificationsHeaderSlot />}
+        navSlot={<NotificationsNavSlot />}
       />
       <main className="flex-1 overflow-y-auto">
-        <Outlet />
+        <NotificationsMainSlot>
+          <Outlet />
+        </NotificationsMainSlot>
       </main>
+      <NotificationsRailSlot />
       <DevUI
         users={users}
         currentUser={currentUser}
@@ -246,5 +263,7 @@ export default function AppLayout({ loaderData }: Route.ComponentProps) {
       />
       <Toaster position="bottom-right" richColors closeButton />
     </div>
+    <PrototypeSwitcher />
+    </PrototypeFeedProvider>
   );
 }
