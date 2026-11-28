@@ -130,6 +130,30 @@ export async function notifyNewQuestion(
   );
 }
 
+export async function notifySeatClaimed(
+  claim: {
+    teamAdminId: number;
+    claimantId: number;
+    claimantName: string;
+    courseTitle: string;
+  },
+  transport: NotificationTransport = defaultTransport()
+): Promise<void> {
+  if (claim.teamAdminId === claim.claimantId) return;
+  await deliver(
+    {
+      type: "seat-claimed",
+      recipientId: String(claim.teamAdminId),
+      data: {
+        actor_name: claim.claimantName,
+        course_title: claim.courseTitle,
+        url: absoluteUrl("/team"),
+      },
+    },
+    transport
+  );
+}
+
 type Db = BetterSQLite3Database<typeof schema>;
 
 // Call after any comment is saved. A top-level comment (a Discussion Question)

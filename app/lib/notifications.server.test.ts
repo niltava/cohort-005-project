@@ -5,6 +5,7 @@ import {
   getKnockClientConfig,
   notifyCommentReply,
   notifyNewQuestion,
+  notifySeatClaimed,
   notifyCommentPosted,
   type Notification,
   type NotificationTransport,
@@ -98,6 +99,35 @@ describe("notifyNewQuestion", () => {
 
   it("does not notify the Instructor about their own comment", async () => {
     await notifyNewQuestion({ ...question, askerId: 3 }, transport);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("notifySeatClaimed", () => {
+  const claim = {
+    teamAdminId: 3,
+    claimantId: 9,
+    claimantName: "Sam Student",
+    courseTitle: "TypeScript",
+  };
+
+  it("notifies the Team Admin with a link to the team page", async () => {
+    await notifySeatClaimed(claim, transport);
+    expect(sent).toEqual([
+      {
+        type: "seat-claimed",
+        recipientId: "3",
+        data: {
+          actor_name: "Sam Student",
+          course_title: "TypeScript",
+          url: "https://cadence.example.com/team",
+        },
+      },
+    ]);
+  });
+
+  it("does not notify the claimant of their own claim", async () => {
+    await notifySeatClaimed({ ...claim, claimantId: 3 }, transport);
     expect(sent).toEqual([]);
   });
 });
