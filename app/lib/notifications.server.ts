@@ -216,6 +216,39 @@ export async function notifyCommentPosted(
   }
 }
 
+// Call after a Refund Request is raised. Tells every Platform Admin except the
+// requester that a Refund Request needs attention.
+export async function notifyRefundRequested(
+  db: Db,
+  refund: { requesterId: number; courseTitle: string },
+  transport: NotificationTransport = defaultTransport()
+): Promise<void> {
+  try {
+    const admins = db
+      .select({ id: schema.users.id })
+      .from(schema.users)
+      .where(eq(schema.users.role, schema.UserRole.Admin))
+      .all();
+    for (const admin of admins) {
+      if (admin.id === refund.requesterId) continue;
+      await deliver(
+        {
+          type: "refund-needs-attention",
+          recipientId: String(admin.id),
+          data: {
+            kind: "opened",
+            course_title: refund.courseTitle,
+            url: absoluteUrl("/admin/refunds"),
+          },
+        },
+        transport
+      );
+    }
+  } catch (error) {
+    console.error("Failed to build Refund Request Notification:", error);
+  }
+}
+
 // ─── Browser feed config ───
 
 export type KnockClientConfig = {

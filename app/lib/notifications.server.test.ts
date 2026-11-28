@@ -7,6 +7,7 @@ import {
   notifyNewQuestion,
   notifySeatClaimed,
   notifyCommentPosted,
+  notifyRefundRequested,
   type Notification,
   type NotificationTransport,
 } from "./notifications.server";
@@ -129,6 +130,56 @@ describe("notifySeatClaimed", () => {
   it("does not notify the claimant of their own claim", async () => {
     await notifySeatClaimed({ ...claim, claimantId: 3 }, transport);
     expect(sent).toEqual([]);
+  });
+});
+
+describe("notifyRefundRequested", () => {
+  function addAdmin(db: ReturnType<typeof createTestDb>, email: string) {
+    return db
+      .insert(schema.users)
+      .values({ name: email, email, role: schema.UserRole.Admin })
+      .returning()
+      .get();
+  }
+
+  it("notifies every Platform Admin except the requester, linking to the Refund queue", async () => {
+    const db = createTestDb();
+    const base = seedBaseData(db);
+    const adminA = addAdmin(db, "a@example.com");
+    const adminB = addAdmin(db, "b@example.com");
+
+    await notifyRefundRequested(
+      db,
+      { requesterId: base.user.id, courseTitle: "TypeScript" },
+      transport
+    );
+
+    expect(sent).toEqual(
+      [adminA, adminB].map((admin) => ({
+        type: "refund-needs-attention",
+        recipientId: String(admin.id),
+        data: {
+          kind: "opened",
+          course_title: "TypeScript",
+          url: "https://cadence.example.com/admin/refunds",
+        },
+      }))
+    );
+  });
+
+  it("does not notify a Platform Admin who raised the request themselves", async () => {
+    const db = createTestDb();
+    seedBaseData(db);
+    const requester = addAdmin(db, "a@example.com");
+    const other = addAdmin(db, "b@example.com");
+
+    await notifyRefundRequested(
+      db,
+      { requesterId: requester.id, courseTitle: "TypeScript" },
+      transport
+    );
+
+    expect(sent.map((n) => n.recipientId)).toEqual([String(other.id)]);
   });
 });
 
